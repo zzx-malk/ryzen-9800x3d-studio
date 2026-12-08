@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>手势引擎诊断</title>
+<style>
+  :root{color-scheme:dark}
+  body{margin:0;padding:28px 32px 60px;background:#0d0e11;color:#e9edf2;
+       font:14px/1.8 "Segoe UI","Microsoft YaHei",system-ui,sans-serif}
+  h1{font-size:22px;margin:0 0 6px;font-weight:600}
+  .sub{color:#8b93a0;font-size:12.5px;margin-bottom:22px}
+  button{appearance:none;border:1px solid #2b3038;background:#16191e;color:#e9edf2;
+         font-family:inherit;font-size:13px;padding:9px 18px;border-radius:8px;cursor:pointer;margin-right:8px}
+  button:hover{border-color:#f26522}
+  button.primary{background:#f26522;border-color:#f26522;color:#fff}
+  button:disabled{opacity:.5;cursor:default}
+  .list{margin:24px 0 0;border-top:1px solid #22262c}
+  .row{display:flex;gap:12px;padding:11px 0;border-bottom:1px solid #1a1d22;align-items:flex-start}
+  .icon{width:20px;flex:none;font-size:15px;line-height:1.5}
+  .ok{color:#5ad08a}.bad{color:#ff6b5a}.wait{color:#e0b45a}
+  .name{width:130px;flex:none;color:#b7bec9}
+  .val{color:#e9edf2;font-size:12.5px;word-break:break-all}
+  .val small{color:#7d8593;display:block;font-size:11.5px}
+  #report{width:100%;height:170px;margin-top:22px;background:#08090b;color:#9fe8a8;border:1px solid #22262c;
+          border-radius:8px;padding:12px;font:12px/1.6 Consolas,monospace;box-sizing:border-box}
+  .hint{margin-top:14px;color:#8b93a0;font-size:12px}
+  .warn{margin-top:16px;padding:10px 14px;border-left:3px solid #e0b45a;background:#1a1813;color:#d8c9a6;font-size:12.5px;border-radius:0 6px 6px 0}
+</style>
+</head>
+<body>
+<h1>手势引擎诊断</h1>
+<div class="sub">不调用摄像头也能测引擎。点一下「开始诊断」，然后把下面的报告发我即可。</div>
+<div>
+  <button class="primary" id="run">开始诊断</button>
+  <button id="copy">复制报告</button>
+</div>
+<div class="list" id="list"></div>
+<textarea id="report" readonly placeholder="诊断结果会出现在这里"></textarea>
+<div class="warn" id="warn" style="display:none"></div>
+
+<script>
+(function () {
+  'use strict';
+  var rows = [], lines = [];
+  var list = document.getElementById('list');
+  var reportEl = document.getElementById('report');
+  var warnEl = document.getElementById('warn');
+
+  function add(name, status, value, note) {
+    rows.push({ name: name, status: status, value: value || '', note: note || '' });
+    var icon = status === 'ok' ? '✓' : (status === 'bad' ? '✗' : (status === 'wait' ? '…' : '–'));
+    var cls = status === 'ok' ? 'ok' : (status === 'bad' ? 'bad' : (status === 'wait' ? 'wait' : ''));
+    var row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = '<span class="icon ' + cls + '">' + icon + '</span>' +
+      '<span class="name">' + name + '</span>' +
+      '<span class="val">' + (value || '') + (note ? '<small>' + note + '</small>' : '') + '</span>';
+    list.appendChild(row);
+    render();
+  }
+
+  function render() {
+    lines = ['手势引擎诊断报告', '时间: ' + new Date().toLocaleString(), ''];
+    rows.forEach(function (r) {
+      lines.push((r.status === 'ok' ? '[OK]  ' : r.status === 'bad' ? '[FAIL]' : '[-]   ') + ' ' + r.name + ': ' + r.value + (r.note ? '  (' + r.note + ')' : ''));
+    });
+    reportEl.value = lines.join('\n');
+  }
+
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  function loadScript(src, timeout) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      var done = false;
+      var t = setTimeout(function () { if (done) return; done = true; s.remove(); reject(new Error('加载超时 ' + timeout + 'ms')); }, timeout);
+      s.src = src;
+      s.onload = function () { if (done) return; done = true; clearTimeout(t); resolve(); };
+      s.onerror = function () { if (done) return; done = true; clearTimeout(t); reject(new Error('脚本 404 / 被拦截')); };
+      document.head.appendChild(s);
+    });
+  }
+
+  var CANVAS = null;
+  function testCanvas() {
+    var c = document.createElement('canvas');
+    c.width = 320; c.height = 240;
+    var g = c.getContext('2d');
+    g.fillStyle = '#7d8288'; g.fillRect(0, 0, 320, 240);
+    g.fillStyle = '#c99a74'; g.fillRect(110, 60, 100, 130);   /* 一块接近肤色的色块，仅用于喂帧 */
+    g.fillStyle = '#b98a64'; g.fillRect(120, 40, 22, 30);
+    return c;
+  }
+
+  async function run() {
+    rows = []; list.innerHTML = '';
+    var btn = document.getElementById('run');
+    btn.disabled = true;
+
+    /* 1 环境 */
+    var secure = window.isSecureContext;
+    add('安全上下文', secure ? 'ok' : 'bad',
+      secure ? 'true' : 'false',
+      secure ? '' : '浏览器把当前页面判为不安全，摄像头/WASM 可能被拒');
+
+    add('打开方式', location.protocol === 'http:' || location.protocol === 'https:' ? 'ok' : 'wait',
+      location.protocol + '//' + (location.host || location.pathname.split('/').slice(-1)[0]),
+      location.protocol === 'file:' ? 'file:// 下只能用在线模型；本地模型必须走 http' : '');
+
+    add('浏览器', 'ok', navigator.userAgent);
+
+    /* 2 WebAssembly */
+    var wasmOK = false, wasmMsg = '不支持';
+    try {
+      wasmOK = WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+      wasmMsg = wasmOK ? '可用' : 'validate 返回 false';
+    } catch (e) { wasmMsg = e.message; }
+    add('WebAssembly', wasmOK ? 'ok' : 'bad', wasmMsg);
+
+    /* 3 摄像头设备 */
+    try {
+      var devs = await Promise.race([
+        navigator.mediaDevices.enumerateDevices(),
+        new Promise(function (_, rj) { setTimeout(function () { rj(new Error('枚举设备超时 4s')); }, 4000); })
+      ]);
+      var cams = devs.filter(function (d) { return d.kind === 'videoinput'; });
+      add('摄像头设备', cams.length ? 'ok' : 'bad', cams.length + ' 个',
+        cams.map(function (c) { return c.label || '(未授权，名称隐藏)'; }).join(' / '));
+    } catch (e) {
+      add('摄像头设备', 'bad', e.message);
+    }
+
+    /* 4 加载 hands.js */
+    var base = null, source = '';
+    var isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+    var candidates = [];
+    if (isHttp) candidates.push({ url: 'vendor/mediapipe/', name: '本地 vendor' });
+    candidates.push({ url: 'https://unpkg.com/@mediapipe/hands@0.4.1675469240/', name: 'unpkg' });
+    candidates.push({ url: 'https://fastly.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/', name: 'jsdelivr' });
+
+    for (var i = 0; i < candidates.length && !base; i++) {
+      var t0 = performance.now();
+      try {
+        await loadScript(candidates[i].url + 'hands.js', 12000);
+        if (typeof window.Hands === 'function') {
+          base = candidates[i].url; source = candidates[i].name;
+          add('加载 hands.js', 'ok', source + '  ' + Math.round(performance.now() - t0) + 'ms');
+        }
+      } catch (e) {
+        add('加载 hands.js', 'wait', candidates[i].name + ' 失败', e.message);
+      }
+    }
+    if (!base) {
+      add('加载 hands.js', 'bad', '全部失败', '检查网络或改用 start.cmd');
+      finish(); return;
+    }
+
+    /* 5 引擎：送一帧纯 canvas，不需要摄像头 */
+    add('创建推理引擎', 'wait', '初始化中…（首次要下 ~5MB 模型，请等 20-60 秒）');
+    var hands;
+    try {
+      hands = new window.Hands({ locateFile: function (f) { return base + f; } });
+      hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: 0.5, minTrackingConfidence: 0.5 });
+    } catch (e) {
+      add('创建推理引擎', 'bad', e.message);
+      finish(); return;
+    }
+
+    var got = null;
+    hands.onResults(function (r) { got = r || {}; });
+    var t1 = performance.now();
+    var promise = hands.send({ image: testCanvas() });
+
+    var timeout = new Promise(function (_, rej) { setTimeout(function () { rej(new Error('25 秒无返回')); }, 25000); });
+    try {
+      await Promise.race([promise, timeout]);
+      if (!got) {
+        add('引擎推理', 'bad', 'send 返回了，但 onResults 没触发', '引擎内部可能卡住');
+      } else {
+        var n = (got.multiHandLandmarks || []).length;
+        add('引擎推理', 'ok', Math.round(performance.now() - t1) + 'ms，返回 ' + n + ' 只手（合成图，0 是正常的）');
+      }
+    } catch (e) {
+      add('引擎推理', 'bad', e.message, 'WASM 或模型没起来');
+    }
+
+    /* 6 wasm 编译能力：从 base 抓 wasm 头 */
+    try {
+      var resp = await fetch(base + 'hands_solution_simd_wasm_bin.wasm', { method: 'GET', cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var buf = await resp.arrayBuffer();
+      var okCompile = false;
+      try { okCompile = WebAssembly.validate(new Uint8Array(buf)); } catch (e2) { okCompile = false; }
+      add('WASM 文件', resp.ok ? 'ok' : 'bad',
+        (buf.byteLength / 1048576).toFixed(1) + ' MB，' + (okCompile ? '可编译' : '编译校验失败'),
+        source + ' · ' + base);
+    } catch (e) {
+      add('WASM 文件', 'bad', e.message, '可能被网络/代理拦截，或本地 vendor 缺文件');
+    }
+
+    try { hands.close(); } catch (e) {}
+    finish();
+  }
+
+  function finish() {
+    document.getElementById('run').disabled = false;
+    var bad = rows.filter(function (r) { return r.status === 'bad'; });
+    if (bad.length) {
+      warnEl.style.display = 'block';
+      warnEl.textContent = '第一个失败项：「' + bad[0].name + '」→ ' + bad[0].value + '。把这整份报告发我即可。';
+    }
+  }
+
+  document.getElementById('run').addEventListener('click', function () {
+    try { run(); } catch (e) { add('运行异常', 'bad', e.message); finish(); }
+  });
+
+  setTimeout(function () { document.getElementById('run').click(); }, 500);
+
+  document.getElementById('copy').addEventListener('click', function () {
+    reportEl.select();
+    try { document.execCommand('copy'); } catch (e) {}
+    if (navigator.clipboard) navigator.clipboard.writeText(reportEl.value).catch(function () {});
+  });
+})();
+</script>
+</body>
+</html>

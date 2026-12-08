@@ -1,0 +1,17 @@
+# 构建产物（build.py 输出）
+out/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# 系统 / 编辑器杂项
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
+
+# 本地临时文件
+*.log
+*.tmp
